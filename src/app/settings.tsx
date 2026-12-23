@@ -2,7 +2,15 @@ import * as DocumentPicker from 'expo-document-picker';
 import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import { useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet } from 'react-native';
+import * as Haptics from 'expo-haptics';
+import { Alert, Pressable, StyleSheet } from 'react-native';
+import {
+  NestedReorderableList,
+  type ReorderableListReorderEvent,
+  ScrollViewContainer,
+  reorderItems as reorderArray,
+  useReorderableDrag,
+} from 'react-native-reorderable-list';
 
 import { ItemEditorSheet } from '@/components/item-editor-sheet';
 import { ThemedText } from '@/components/themed-text';
@@ -12,7 +20,7 @@ import { Button } from '@/components/ui/button';
 import { Spacing } from '@/constants/theme';
 import { exportBackup, importBackup, parseBackup } from '@/db/backup';
 import { exportCsvSummary } from '@/db/csv';
-import { listItems } from '@/db/items';
+import { listItems, reorderItems } from '@/db/items';
 import { type Item } from '@/db/types';
 import { useDbData } from '@/hooks/use-db-data';
 import { useTabContentPadding } from '@/hooks/use-tab-content-padding';
@@ -21,6 +29,18 @@ import { todayKey } from '@/lib/dates';
 export default function SettingsScreen() {
   const bottomPadding = useTabContentPadding();
   const { data: items, reload, db } = useDbData((db) => listItems(db, true));
+  // Archived items stay at the bottom regardless, so only the active ones drag.
+  const active = (items ?? []).filter((i) => !i.archived);
+  const archived = (items ?? []).filter((i) => i.archived);
+
+  const onReorder = async ({ from, to }: ReorderableListReorderEvent) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    await reorderItems(
+      db,
+      reorderArray(active, from, to).map((i) => i.id),
+    );
+    reload();
+  };
 
   const [sheet, setSheet] = useState<{ open: boolean; item: Item | null }>({
     open: false,
@@ -102,25 +122,22 @@ export default function SettingsScreen() {
 
   return (
     <Screen>
-        <ScrollView contentContainerStyle={[styles.content, { paddingBottom: bottomPadding }]}>
+        <ScrollViewContainer contentContainerStyle={[styles.content, { paddingBottom: bottomPadding }]}>
           <ThemedText type="smallBold" themeColor="textSecondary" style={styles.sectionTitle}>
             THINGS I TAKE
           </ThemedText>
-          {(items ?? []).map((item) => (
-            <Pressable key={item.id} onPress={() => setSheet({ open: true, item })}>
-              <GlassCard style={[styles.row, item.archived && styles.archived]}>
-                <ThemedText style={styles.rowName}>
-                  {item.name}
-                  {item.archived ? '  (archived)' : ''}
-                </ThemedText>
-                <ThemedText type="small" themeColor="textSecondary">
-                  {item.unit}
-                  {item.defaultAmount !== null ? ` · usually ${item.defaultAmount}` : ''}
-                  {item.dailyTotalOnly ? ' · daily total' : ''}
-                  {item.trackTimeSince ? ' · time since' : ''}
-                </ThemedText>
-              </GlassCard>
-            </Pressable>
+          <NestedReorderableList
+            data={active}
+            keyExtractor={(item) => String(item.id)}
+            onReorder={onReorder}
+            scrollEnabled={false}
+            contentContainerStyle={styles.list}
+            renderItem={({ item }) => (
+              <ItemRow item={item} onPress={() => setSheet({ open: true, item })} />
+            )}
+          />
+          {archived.map((item) => (
+            <ItemRow key={item.id} item={item} onPress={() => setSheet({ open: true, item })} />
           ))}
           {(items ?? []).length === 0 ? (
             <ThemedText type="small" themeColor="textSecondary">
@@ -128,6 +145,11 @@ export default function SettingsScreen() {
             </ThemedText>
           ) : null}
           <Button label="+ Add item" onPress={() => setSheet({ open: true, item: null })} />
+          {active.length > 1 ? (
+            <ThemedText type="small" themeColor="textSecondary">
+              Hold and drag an item to change its order everywhere in the app.
+            </ThemedText>
+          ) : null}
 
           <ThemedText type="smallBold" themeColor="textSecondary" style={styles.sectionTitle}>
             DATA
@@ -140,7 +162,7 @@ export default function SettingsScreen() {
             onto a fresh install, replacing whatever is here. The CSV summary is a one-way export of
             daily and weekly totals per item for spreadsheets.
           </ThemedText>
-        </ScrollView>
+        </ScrollViewContainer>
 
       <ItemEditorSheet
         visible={sheet.open}
@@ -150,6 +172,48 @@ export default function SettingsScreen() {
         onSaved={reload}
       />
     </Screen>
+  );
+}
+
+function ItemRow({ item, onPress }: { item: Item; onPress: () => void }) {
+  // Archived rows render outside the list, where the drag hook would throw.
+  return item.archived ? (
+    <ItemRowContent item={item} onPress={onPress} />
+  ) : (
+    <DraggableItemRow item={item} onPress={onPress} />
+  );
+}
+
+function DraggableItemRow({ item, onPress }: { item: Item; onPress: () => void }) {
+  const drag = useReorderableDrag();
+  return <ItemRowContent item={item} onPress={onPress} onDrag={drag} />;
+}
+
+function ItemRowContent({
+  item,
+  onPress,
+  onDrag,
+}: {
+  item: Item;
+  onPress: () => void;
+  onDrag?: () => void;
+}) {
+  return (
+    <Pressable onPress={onPress} onLongPress={onDrag} delayLongPress={200}>
+      <GlassCard style={[styles.row, item.archived && styles.archived]}>
+        <ThemedText style={styles.rowName}>
+          {item.name}
+          {item.archived ? '  (archived)' : ''}
+        </ThemedText>
+        {onDrag ? (
+          <Pressable onPressIn={onDrag} hitSlop={8} style={styles.handle}>
+            <ThemedText themeColor="textSecondary" style={styles.handleGlyph}>
+              ≡
+            </ThemedText>
+          </Pressable>
+        ) : null}
+      </GlassCard>
+    </Pressable>
   );
 }
 
@@ -174,5 +238,20 @@ const styles = StyleSheet.create({
   },
   archived: {
     opacity: 0.5,
+  },
+  list: {
+    gap: Spacing.two,
+  },
+  handle: {
+    width: 44,
+    height: 44,
+    marginVertical: -Spacing.two,
+    marginRight: -Spacing.two,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  handleGlyph: {
+    fontSize: 28,
+    lineHeight: 32,
   },
 });
