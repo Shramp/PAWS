@@ -316,3 +316,12 @@ export async function dailyTotalsForItem(
   );
   return rows.map((r) => ({ forDate: r.for_date, total: r.total }));
 }
+
+/** Persist a new display order: each item's position in `ids` becomes its sort_order. */
+export async function reorderItems(db: SQLiteDatabase, ids: number[]) {
+  await db.withTransactionAsync(async () => {
+    for (let i = 0; i < ids.length; i++) {
+      await db.runAsync('UPDATE items SET sort_order = ? WHERE id = ?', i, ids[i]);
+    }
+  });
+}
